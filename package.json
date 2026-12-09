@@ -1,0 +1,9 @@
+{
+  "name": "motogearhub",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "start": "node server.js",
+    "build": "node -e \"const fs=require('fs');if(process.env.SUPABASE_URL&&process.env.SUPABASE_ANON_KEY){fs.writeFileSync('js/env.js','window.__MGH_ENV__='+JSON.stringify({SUPABASE_URL:process.env.SUPABASE_URL,SUPABASE_ANON_KEY:process.env.SUPABASE_ANON_KEY})+';\\n')}\""
+  }
+}
