@@ -19,7 +19,7 @@ http://localhost:3000
 
 ## Environment Configuration
 
-This static site uses `js/env.js` (gitignored) for local Supabase configuration, or Vercel environment variables / build-free config injection:
+Copy `js/env.example.js` to `js/env.js` (gitignored) and fill in your Supabase keys, or set Vercel environment variables:
 - `SUPABASE_URL` — Your Supabase Project URL
 - `SUPABASE_ANON_KEY` — Your Supabase Publishable (`anon`) Key
 
