@@ -393,3 +393,7 @@ h1,h2,h3,h4,.brand{font-family:Poppins,Arial,sans-serif;letter-spacing:-.02em}
 .dist-item .dist-lbl{font-size:11px;color:var(--steel);margin-top:2px}
 @media(max-width:1000px){.dash-main-grid{grid-template-columns:1fr}.dist-grid{grid-template-columns:repeat(2,1fr)}}
 @media(max-width:760px){.dashboard-wrap,.dash-main,.dash-content,.sidebar{overflow-x:hidden;max-width:100%}.sidebar-brand{overflow:hidden;white-space:nowrap}}
+.top-loader{position:fixed;top:0;left:0;height:3px;width:0;background:linear-gradient(90deg,var(--orange),var(--orange2));z-index:999;opacity:0;pointer-events:none;transition:width .22s ease,opacity .18s ease}
+.top-loader.active{width:78%;opacity:1}
+.top-loader.done{width:100%;opacity:0}
+.is-loading{opacity:.65;pointer-events:none;position:relative}
