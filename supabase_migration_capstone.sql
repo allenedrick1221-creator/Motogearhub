@@ -5,9 +5,27 @@
 alter table public.installation_bookings
   add column if not exists preferred_slot text not null default '09:00 AM';
 
+-- Assign distinct slots to any existing bookings sharing the same date (preserves all rows)
+with ranked as (
+  select id,
+         row_number() over (partition by preferred_date order by id) as rn
+  from public.installation_bookings
+  where status <> 'Cancelled' and preferred_date <> ''
+),
+slots as (
+  select array['09:00 AM','10:30 AM','01:00 PM','02:30 PM','04:00 PM'] as arr
+)
+update public.installation_bookings b
+set preferred_slot = case
+  when r.rn <= 5 then (select arr[r.rn] from slots)
+  else 'Slot ' || r.rn::text
+end
+from ranked r
+where b.id = r.id;
+
 create unique index if not exists idx_unique_booking_slot
   on public.installation_bookings (preferred_date, preferred_slot)
-  where status <> 'Cancelled';
+  where status <> 'Cancelled' and preferred_date <> '';
 
 create or replace function public.get_booked_slots(p_date text)
 returns table(preferred_slot text)
