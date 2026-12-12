@@ -357,3 +357,38 @@ h1,h2,h3,h4,.brand{font-family:Poppins,Arial,sans-serif;letter-spacing:-.02em}
 .slot-btn.active{background:var(--orange);border-color:var(--orange);color:#111827}
 .slot-btn:disabled{background:#f1f5f9;color:#94a3b8;text-decoration:line-through}
 @media(max-width:480px){.slot-grid{grid-template-columns:repeat(2,1fr)}}
+/* Dashboard Admindek-style layout preserving MotoGearHub colors */
+.admin-shell .sidebar,.owner-shell .sidebar{background:var(--charcoal);border-right:1px solid #1e293b;color:#cbd5e1}
+.admin-shell .sidebar-brand,.owner-shell .sidebar-brand{border-bottom:1px solid #1e293b;color:#fff}
+.admin-shell .sidebar nav a,.owner-shell .sidebar nav a{color:#94a3b8}
+.admin-shell .sidebar nav a:hover,.owner-shell .sidebar nav a:hover{background:#1e293b;color:#fff}
+.admin-shell .sidebar nav a.active,.owner-shell .sidebar nav a.active{background:var(--orange);color:#111827;font-weight:700}
+.admin-shell .sidebar-foot,.owner-shell .sidebar-foot{border-top:1px solid #1e293b}
+.admin-shell .sidebar-foot .nav-link,.owner-shell .sidebar-foot .nav-link{color:#cbd5e1}
+.dash-head-crumb{font-size:12px;color:var(--steel);margin-top:2px}
+.kpi-card{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.kpi-card.accent-orange{background:linear-gradient(135deg,var(--orange),var(--orange2));color:#111827;border-color:var(--orange)}
+.kpi-card.accent-charcoal{background:linear-gradient(135deg,#111827,#1f2937);color:#fff;border-color:#111827}
+.kpi-card.accent-orange small,.kpi-card.accent-charcoal small{color:inherit;opacity:.82}
+.kpi-spark{width:76px;height:36px;flex-shrink:0}
+.dash-main-grid{display:grid;grid-template-columns:1.65fr 1fr;gap:18px;margin-bottom:18px}
+.dash-panel-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;flex-wrap:wrap}
+.dash-panel-head h3{margin:0;font-size:15px}
+.seg-pills{display:inline-flex;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:#fff}
+.seg-pills button{border:0;background:transparent;padding:6px 11px;font-size:11px;font-weight:700;color:var(--steel)}
+.seg-pills button.active{background:var(--orange);color:#111827}
+.stat-badges{display:flex;gap:24px;flex-wrap:wrap;margin-bottom:12px}
+.stat-badge{display:flex;align-items:center;gap:10px}
+.stat-badge-icon{width:38px;height:38px;border-radius:11px;display:grid;place-items:center;font-weight:800}
+.stat-badge-icon.orange{background:#fff7ed;color:var(--orange)}
+.stat-badge-icon.dark{background:#f1f5f9;color:var(--charcoal)}
+.area-chart-wrap{width:100%;overflow:hidden}
+.area-chart-svg{width:100%;height:230px;display:block}
+.prog-row{margin:12px 0}
+.prog-head{display:flex;justify-content:space-between;font-size:12px;margin-bottom:5px}
+.prog-track{height:6px;background:var(--muted);border-radius:999px;overflow:hidden}
+.prog-fill{height:100%;border-radius:999px;background:var(--orange)}
+.dist-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;text-align:center;padding:8px 0}
+.dist-item .dist-val{font:800 20px Poppins;color:var(--charcoal)}
+.dist-item .dist-lbl{font-size:11px;color:var(--steel);margin-top:2px}
+@media(max-width:1000px){.dash-main-grid{grid-template-columns:1fr}.dist-grid{grid-template-columns:repeat(2,1fr)}}
