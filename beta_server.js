@@ -103,9 +103,9 @@ let dbProofLogs = [];
 const dbProofFiles = new Map();
 const dbMerchantQrFiles = new Map();
 const dbMerchantPaySettings = [
-  { method: "GCash", is_enabled: true, recipient_name: "", account_identifier: "", instructions: "Demonstration Mode: When configured by Admin, complete the transfer with the exact payable amount above, then enter your transaction reference and upload a proof screenshot below.", qr_image_path: "", updated_by: null, updated_at: new Date().toISOString() },
-  { method: "PayPal", is_enabled: true, recipient_name: "", account_identifier: "", instructions: "Demonstration Mode: When configured by Admin, complete the transfer with the exact payable amount above, then enter your transaction reference and upload a proof screenshot below.", qr_image_path: "", updated_by: null, updated_at: new Date().toISOString() },
-  { method: "MariBank", is_enabled: true, recipient_name: "", account_identifier: "", instructions: "Demonstration Mode: When configured by Admin, complete the transfer with the exact payable amount above, then enter your transaction reference and upload a proof screenshot below.", qr_image_path: "", updated_by: null, updated_at: new Date().toISOString() }
+  { method: "GCash", is_enabled: true, recipient_name: "", account_identifier: "", instructions: "Demonstration Mode: Do not send real money. Use a simulated transaction reference and upload a test proof screenshot below.", qr_image_path: "", updated_by: null, updated_at: new Date().toISOString() },
+  { method: "PayPal", is_enabled: true, recipient_name: "", account_identifier: "", instructions: "Demonstration Mode: Do not send real money. Use a simulated transaction reference and upload a test proof screenshot below.", qr_image_path: "", updated_by: null, updated_at: new Date().toISOString() },
+  { method: "MariBank", is_enabled: true, recipient_name: "", account_identifier: "", instructions: "Demonstration Mode: Do not send real money. Use a simulated transaction reference and upload a test proof screenshot below.", qr_image_path: "", updated_by: null, updated_at: new Date().toISOString() }
 ];
 let nextOrderId = 7001;
 
@@ -400,11 +400,20 @@ http.createServer(async (req, res) => {
           if (body.payment_status === "Refund Pending" && ord.payment_status !== "Paid") {
             return json(res, 400, { message: `Only Paid orders can enter Refund Pending (current: ${ord.payment_status})` });
           }
-          if (body.payment_status === "Refunded" && !["Paid", "Refund Pending"].includes(ord.payment_status)) {
-            return json(res, 400, { message: `Only Paid or Refund Pending orders can be marked Refunded (current: ${ord.payment_status})` });
+          if (body.payment_status === "Refunded" && ord.payment_status !== "Refund Pending") {
+            return json(res, 400, { message: `Refunded status requires Refund Pending first (Paid -> Refund Pending -> Refunded, current: ${ord.payment_status})` });
+          }
+          if (ord.payment_status === "Paid" && body.payment_status !== "Refund Pending") {
+            return json(res, 400, { message: `Paid orders can only transition to Refund Pending (current transition: ${ord.payment_status} -> ${body.payment_status})` });
           }
           if (isPrepaid && body.payment_status === "Unpaid") {
             return json(res, 400, { message: "Prepaid orders cannot revert to Unpaid" });
+          }
+          if (ord.payment_status === "Rejected" && !["Pending", "Cancelled"].includes(body.payment_status)) {
+            return json(res, 400, { message: "Rejected orders can only transition to Pending (via resubmission) or Cancelled" });
+          }
+          if (!isPrepaid && ["Unpaid", "Pending"].includes(ord.payment_status) && !["Paid", "Cancelled"].includes(body.payment_status)) {
+            return json(res, 400, { message: `COD orders with status ${ord.payment_status} can only transition to Paid or Cancelled` });
           }
         }
         const nextPayStatus = body.payment_status || ord.payment_status;
@@ -505,39 +514,25 @@ http.createServer(async (req, res) => {
     }
     if (table === "rpc/place_order_secure") {
       if (!usr) return json(res, 401, { message: "Authentication required" });
-      const existing = dbOrders.find(o => o.idempotency_key === body.p_idempotency_key);
+      const existing = body.p_idempotency_key ? dbOrders.find(o => o.user_id === usr.id && o.idempotency_key === body.p_idempotency_key) : null;
       if (existing) return json(res, 200, [{ order_id: existing.id, order_code: existing.order_code, total: existing.total }]);
       const items = Array.isArray(body.p_items) ? body.p_items : [];
-      let subtotal = 0;
-      const newItems = [];
-      for (const it of items) {
-        const p = dbProducts.find(x => x.id === Number(it.product_id));
-        if (!p) return json(res, 400, { message: "Product not found" });
-        if (p.catalog_warning) return json(res, 400, { message: p.catalog_warning });
-        const v = it.variant_id ? dbVariants.find(x => x.id === Number(it.variant_id)) : null;
-        const unitPrice = v ? v.price : p.price;
-        const qty = Number(it.qty || 1);
-        if (v) {
-          if (v.stock < qty) return json(res, 400, { message: `Only ${v.stock} left in stock for ${p.name} (${v.variant_label})` });
-          v.stock -= qty;
-          p.stock = dbVariants.filter(x => x.product_id === p.id).reduce((s, x) => s + x.stock, 0);
-        } else {
-          if (p.colors.length) return json(res, 400, { message: `Product ${p.name} (${p.sku}) requires verified per-color variant stock before purchase` });
-          if (p.stock < qty) return json(res, 400, { message: `Only ${p.stock} left in stock for ${p.name}` });
-          p.stock -= qty;
-        }
-        subtotal += unitPrice * qty;
-        newItems.push({ id: Date.now() + newItems.length, order_id: nextOrderId, product_id: p.id, variant_id: v?.id || null, product_name: p.name, sku: v?.sku || p.sku, color: it.color || v?.variant_label || "", variant_label: it.variant_label || v?.variant_label || "", qty, price: unitPrice });
+      if (!items.length) return json(res, 400, { message: "Cart is empty" });
+
+      const payMethod = String(body.p_payment_method || "Cash on Delivery").trim();
+      if (/(cardNumber|cvv|cardCvv)/i.test(payMethod)) {
+        return json(res, 400, { message: "Direct card credentials are not permitted" });
       }
-      const discount = String(body.p_discount_code || "").toUpperCase() === "RIDEON10" ? Math.round(subtotal * 0.1) : 0;
-      const delivery = (subtotal - discount) >= 1500 ? 0 : 49;
-      const total = subtotal - discount + delivery;
-      const code = "MGH-" + nextOrderId;
-      const payMethod = String(body.p_payment_method || "Cash on Delivery");
-      const isCod = /^Cash on Delivery/i.test(payMethod);
+      const isCod = /^Cash on Delivery(\s|\(|$)/i.test(payMethod);
       const payRef = String(body.p_payment_reference || "").trim();
       const payProof = String(body.p_payment_proof_path || "").trim();
       if (!isCod) {
+        const walletKey = /^GCash(\s|\(|$)/i.test(payMethod) ? "GCash" : /^PayPal(\s|\(|$)/i.test(payMethod) ? "PayPal" : /^MariBank(\s|\(|$)/i.test(payMethod) ? "MariBank" : "";
+        if (!walletKey) return json(res, 400, { message: `Unsupported or invalid payment method: ${payMethod}` });
+        const walletCfg = dbMerchantPaySettings.find(x => x.method === walletKey);
+        if (!walletCfg || walletCfg.is_enabled === false) {
+          return json(res, 400, { message: `${walletKey} payment method is currently disabled` });
+        }
         if (!payRef) return json(res, 400, { message: "Transaction reference number is required for online wallet payments" });
         if (!payProof) return json(res, 400, { message: "Proof of payment image is required for online wallet payments" });
         if (!payProof.startsWith(usr.id + "/")) return json(res, 403, { message: "Invalid payment proof ownership" });
@@ -554,6 +549,42 @@ http.createServer(async (req, res) => {
           dbProofLogs.some(l => l.payment_proof_path === payProof);
         if (dupProof) return json(res, 409, { message: "This payment proof image was already submitted" });
       }
+
+      const resolvedItems = [];
+      let subtotal = 0;
+      for (const it of items) {
+        const p = dbProducts.find(x => x.id === Number(it.product_id));
+        if (!p) return json(res, 400, { message: "Product not found" });
+        if (p.catalog_warning) return json(res, 400, { message: p.catalog_warning });
+        const v = it.variant_id ? dbVariants.find(x => x.id === Number(it.variant_id) && x.product_id === p.id && x.is_active !== false) : null;
+        const unitPrice = v ? v.price : p.price;
+        const qty = Number(it.qty || 0);
+        if (!Number.isInteger(qty) || qty <= 0) return json(res, 400, { message: "Invalid item quantity" });
+        if (v) {
+          if (v.stock < qty) return json(res, 400, { message: `Only ${v.stock} left in stock for ${p.name} (${v.variant_label})` });
+        } else {
+          if (p.colors.length) return json(res, 400, { message: `Product ${p.name} (${p.sku}) requires verified per-color variant stock before purchase` });
+          if (p.stock < qty) return json(res, 400, { message: `Only ${p.stock} left in stock for ${p.name}` });
+        }
+        subtotal += unitPrice * qty;
+        resolvedItems.push({ p, v, qty, unitPrice, color: it.color || v?.variant_label || "", variant_label: it.variant_label || v?.variant_label || "" });
+      }
+
+      const newItems = [];
+      for (const ri of resolvedItems) {
+        if (ri.v) {
+          ri.v.stock -= ri.qty;
+          ri.p.stock = dbVariants.filter(x => x.product_id === ri.p.id && x.is_active !== false).reduce((s, x) => s + x.stock, 0);
+        } else {
+          ri.p.stock -= ri.qty;
+        }
+        newItems.push({ id: Date.now() + newItems.length, order_id: nextOrderId, product_id: ri.p.id, variant_id: ri.v?.id || null, product_name: ri.p.name, sku: ri.v?.sku || ri.p.sku, color: ri.color, variant_label: ri.variant_label, qty: ri.qty, price: ri.unitPrice });
+      }
+
+      const discount = String(body.p_discount_code || "").toUpperCase() === "RIDEON10" ? Math.round(subtotal * 0.1) : 0;
+      const delivery = (subtotal - discount) >= 1500 ? 0 : 49;
+      const total = Math.max(0, subtotal - discount + delivery);
+      const code = "MGH-" + nextOrderId;
       const payStatus = isCod ? "Unpaid" : "Pending";
       const ord = { id: nextOrderId++, order_code: code, user_id: usr.id, customer_name: body.p_customer_name, customer_email: body.p_customer_email, customer_phone: body.p_customer_phone, delivery_address: body.p_delivery_address, payment_method: payMethod, payment_status: payStatus, payment_reference: isCod ? "" : payRef, payment_proof_path: isCod ? "" : payProof, payment_rejection_reason: "", payment_reviewed_by: null, payment_reviewer_name: "", payment_reviewed_at: null, payment_verified_at: null, status: "Pending", subtotal: Math.max(0, subtotal - discount), discount, delivery_fee: delivery, total, idempotency_key: body.p_idempotency_key, created_at: new Date().toISOString() };
       dbOrders.unshift(ord);
