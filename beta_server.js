@@ -101,7 +101,41 @@ let dbWishlist = [];
 let dbExpenses = [];
 let dbProofLogs = [];
 const dbProofFiles = new Map();
+const dbMerchantQrFiles = new Map();
+const dbMerchantPaySettings = [
+  { method: "GCash", is_enabled: true, recipient_name: "", account_identifier: "", instructions: "Demonstration Mode: When configured by Admin, complete the transfer with the exact payable amount above, then enter your transaction reference and upload a proof screenshot below.", qr_image_path: "", updated_by: null, updated_at: new Date().toISOString() },
+  { method: "PayPal", is_enabled: true, recipient_name: "", account_identifier: "", instructions: "Demonstration Mode: When configured by Admin, complete the transfer with the exact payable amount above, then enter your transaction reference and upload a proof screenshot below.", qr_image_path: "", updated_by: null, updated_at: new Date().toISOString() },
+  { method: "MariBank", is_enabled: true, recipient_name: "", account_identifier: "", instructions: "Demonstration Mode: When configured by Admin, complete the transfer with the exact payable amount above, then enter your transaction reference and upload a proof screenshot below.", qr_image_path: "", updated_by: null, updated_at: new Date().toISOString() }
+];
 let nextOrderId = 7001;
+
+function parseUploadedImage(req, buf) {
+  let cType = req.headers["content-type"] || "image/png";
+  const m = cType.match(/boundary=([^\s;]+)/i);
+  if (m) {
+    const boundary = "--" + m[1].replace(/^"|"$/g, "");
+    const bBuf = Buffer.from(boundary);
+    let pos = 0;
+    while (pos >= 0) {
+      const start = buf.indexOf(bBuf, pos);
+      if (start < 0) break;
+      const headerStart = start + bBuf.length + 2;
+      const sepIdx = buf.indexOf("\r\n\r\n", headerStart);
+      if (sepIdx < 0) break;
+      const headersPart = buf.slice(headerStart, sepIdx).toString("utf8");
+      const nextB = buf.indexOf("\r\n" + boundary, sepIdx + 4);
+      if (/filename=/i.test(headersPart)) {
+        const ctMatch = headersPart.match(/Content-Type:\s*([^\r\n]+)/i);
+        cType = ctMatch ? ctMatch[1].trim() : "application/octet-stream";
+        buf = nextB > sepIdx + 4 ? buf.slice(sepIdx + 4, nextB) : buf.slice(sepIdx + 4);
+        break;
+      }
+      pos = nextB >= 0 ? nextB + 2 : -1;
+    }
+  }
+  const cleanType = String(cType || "").split(";")[0].trim().toLowerCase();
+  return { buf, cleanType };
+}
 
 function readRawBody(req) {
   return new Promise(resolve => {
@@ -163,6 +197,42 @@ http.createServer(async (req, res) => {
 
   if (urlPath.startsWith("/storage/v1/object/")) {
     const usr = getAuthUser(req);
+    if (urlPath.startsWith("/storage/v1/object/sign/merchant-payment-qr/")) {
+      const objPath = decodeURIComponent(urlPath.replace("/storage/v1/object/sign/merchant-payment-qr/", ""));
+      if (req.method === "POST") {
+        if (!usr) return json(res, 401, { message: "Authentication required" });
+        const body = await readBody(req);
+        const expiresIn = Math.max(1, Number(body.expiresIn || 600));
+        const tok = crypto.randomBytes(16).toString("hex");
+        signTokens.set(tok, { bucket: "merchant-payment-qr", path: objPath, exp: Date.now() + expiresIn * 1000 });
+        return json(res, 200, { signedURL: `/object/sign/merchant-payment-qr/${objPath}?token=${tok}` });
+      }
+      if (req.method === "GET") {
+        const tok = u.searchParams.get("token") || "";
+        const entry = signTokens.get(tok);
+        if (!entry || entry.bucket !== "merchant-payment-qr" || entry.path !== objPath || Date.now() > entry.exp) {
+          return json(res, 400, { error: "InvalidJWT", message: "Signed URL expired or invalid" });
+        }
+        const stored = dbMerchantQrFiles.get(objPath);
+        if (!stored) { res.writeHead(404); return res.end("Not found"); }
+        res.writeHead(200, { "Content-Type": stored.type, "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" });
+        return res.end(stored.buf);
+      }
+    }
+    if (urlPath.startsWith("/storage/v1/object/merchant-payment-qr/")) {
+      const objPath = decodeURIComponent(urlPath.replace("/storage/v1/object/merchant-payment-qr/", ""));
+      if (req.method === "GET") return json(res, 403, { message: "Access denied: signed URL required" });
+      if (req.method === "POST" || req.method === "PUT") {
+        if (!usr) return json(res, 401, { message: "Authentication required" });
+        if (usr.role !== "admin") return json(res, 403, { message: "Forbidden: only administrators can upload merchant QR images" });
+        const raw = await readRawBody(req);
+        const { buf, cleanType } = parseUploadedImage(req, raw);
+        if (buf.length > 5242880) return json(res, 413, { message: "QR image must be 5 MB or smaller" });
+        if (!["image/jpeg", "image/png", "image/webp"].includes(cleanType)) return json(res, 415, { message: "Only JPG, PNG, or WEBP images are allowed" });
+        dbMerchantQrFiles.set(objPath, { buf, type: cleanType, size: buf.length, owner: usr.id });
+        return json(res, 200, { Key: `merchant-payment-qr/${objPath}` });
+      }
+    }
     if (urlPath.startsWith("/storage/v1/object/sign/payment-proofs/")) {
       const objPath = decodeURIComponent(urlPath.replace("/storage/v1/object/sign/payment-proofs/", ""));
       if (req.method === "POST") {
@@ -195,33 +265,8 @@ http.createServer(async (req, res) => {
         const folderOwner = objPath.split("/")[0];
         if (folderOwner !== usr.id) return json(res, 403, { message: "Forbidden: proof path must start with user ID" });
         if (dbProofFiles.has(objPath)) return json(res, 409, { message: "The resource already exists" });
-        let buf = await readRawBody(req);
-        let cType = req.headers["content-type"] || "image/png";
-        const m = cType.match(/boundary=([^\s;]+)/i);
-        if (m) {
-          const boundary = "--" + m[1].replace(/^"|"$/g, "");
-          const bBuf = Buffer.from(boundary);
-          let pos = 0;
-          while (pos >= 0) {
-            const start = buf.indexOf(bBuf, pos);
-            if (start < 0) break;
-            const headerStart = start + bBuf.length + 2;
-            const sepIdx = buf.indexOf("\r\n\r\n", headerStart);
-            if (sepIdx < 0) break;
-            const headersPart = buf.slice(headerStart, sepIdx).toString("utf8");
-            const nextB = buf.indexOf("\r\n" + boundary, sepIdx + 4);
-            if (/filename=|Content-Type:\s*image\//i.test(headersPart) || headersPart.includes('name="')) {
-              if (/filename=/i.test(headersPart)) {
-                const ctMatch = headersPart.match(/Content-Type:\s*([^\r\n]+)/i);
-                cType = ctMatch ? ctMatch[1].trim() : "application/octet-stream";
-                buf = nextB > sepIdx + 4 ? buf.slice(sepIdx + 4, nextB) : buf.slice(sepIdx + 4);
-                break;
-              }
-            }
-            pos = nextB >= 0 ? nextB + 2 : -1;
-          }
-        }
-        const cleanType = String(cType || "").split(";")[0].trim().toLowerCase();
+        const raw = await readRawBody(req);
+        const { buf, cleanType } = parseUploadedImage(req, raw);
         if (buf.length > 5242880) return json(res, 413, { message: "Proof image must be 5 MB or smaller" });
         if (!["image/jpeg", "image/png", "image/webp"].includes(cleanType)) return json(res, 415, { message: "Only JPG, PNG, or WEBP images are allowed" });
         dbProofFiles.set(objPath, { buf, type: cleanType, size: buf.length, owner: usr.id });
@@ -345,6 +390,23 @@ http.createServer(async (req, res) => {
         if (isPrepaid && body.payment_status && body.payment_status !== ord.payment_status && ["Paid", "Rejected"].includes(body.payment_status)) {
           return json(res, 400, { message: "Prepaid payments must be approved or rejected through payment verification" });
         }
+        if (body.payment_status && body.payment_status !== ord.payment_status) {
+          if (["Refunded", "Cancelled"].includes(ord.payment_status)) {
+            return json(res, 400, { message: `Payment status ${ord.payment_status} is final and cannot be changed to ${body.payment_status}` });
+          }
+          if (ord.payment_status === "Refund Pending" && body.payment_status !== "Refunded") {
+            return json(res, 400, { message: "Refund Pending orders can only transition to Refunded" });
+          }
+          if (body.payment_status === "Refund Pending" && ord.payment_status !== "Paid") {
+            return json(res, 400, { message: `Only Paid orders can enter Refund Pending (current: ${ord.payment_status})` });
+          }
+          if (body.payment_status === "Refunded" && !["Paid", "Refund Pending"].includes(ord.payment_status)) {
+            return json(res, 400, { message: `Only Paid or Refund Pending orders can be marked Refunded (current: ${ord.payment_status})` });
+          }
+          if (isPrepaid && body.payment_status === "Unpaid") {
+            return json(res, 400, { message: "Prepaid orders cannot revert to Unpaid" });
+          }
+        }
         const nextPayStatus = body.payment_status || ord.payment_status;
         if (isPrepaid && body.status && body.status !== ord.status && ["Processing", "Shipped", "Delivered"].includes(body.status) && nextPayStatus !== "Paid") {
           return json(res, 400, { message: `Prepaid orders must have payment approved (Paid) before moving to ${body.status}` });
@@ -353,7 +415,7 @@ http.createServer(async (req, res) => {
         Object.assign(ord, body);
         if (ord.payment_status !== prevPay) {
           if (ord.payment_status === "Paid" && !ord.payment_verified_at) ord.payment_verified_at = new Date().toISOString();
-          else if (ord.payment_status !== "Paid") ord.payment_verified_at = null;
+          else if (["Pending", "Unpaid", "Rejected", "Cancelled"].includes(ord.payment_status)) ord.payment_verified_at = null;
         }
         if (!wasCancelled && body.status === "Cancelled") {
           if (prevPay === "Paid" && ord.payment_status === "Paid") ord.payment_status = "Refund Pending";
@@ -374,8 +436,52 @@ http.createServer(async (req, res) => {
             }
           }
         }
-        return json(res, 200, single ? ord : [ord]);
+        const fullOrd = { ...ord, order_items: dbOrderItems.filter(oi => oi.order_id === ord.id) };
+        return json(res, 200, single ? fullOrd : [fullOrd]);
       }
+    }
+    if (table === "merchant_payment_settings") {
+      if (!usr) return json(res, 401, { message: "Authentication required" });
+      if (req.method === "GET") return json(res, 200, dbMerchantPaySettings);
+      if (req.method === "POST" || req.method === "PATCH") {
+        if (usr.role !== "admin") return json(res, 403, { message: "Only administrators can modify merchant payment details" });
+        const row = dbMerchantPaySettings.find(x => x.method === body.method);
+        if (!row) return json(res, 400, { message: "Invalid payment method" });
+        Object.assign(row, {
+          is_enabled: body.is_enabled !== undefined ? Boolean(body.is_enabled) : row.is_enabled,
+          recipient_name: String(body.recipient_name ?? row.recipient_name).trim().slice(0, 120),
+          account_identifier: String(body.account_identifier ?? row.account_identifier).trim().slice(0, 120),
+          instructions: String(body.instructions ?? row.instructions).trim().slice(0, 600),
+          qr_image_path: String(body.qr_image_path ?? row.qr_image_path).trim().slice(0, 300),
+          updated_by: usr.id,
+          updated_at: new Date().toISOString()
+        });
+        return json(res, 200, single ? row : [row]);
+      }
+    }
+    if (table === "rpc/admin_upsert_merchant_payment_setting") {
+      if (!usr || usr.role !== "admin") return json(res, 403, { message: "Only administrators can manage merchant payment settings" });
+      const row = dbMerchantPaySettings.find(x => x.method === body.p_method);
+      if (!row) return json(res, 400, { message: "Unsupported payment method" });
+      const acct = String(body.p_account_identifier || "").trim().slice(0, 120);
+      if (row.method === "PayPal" && acct && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(acct)) {
+        return json(res, 400, { message: "PayPal recipient account must be a valid email address" });
+      }
+      const qrPath = String(body.p_qr_image_path || "").trim().slice(0, 300);
+      if (qrPath) {
+        const storedQr = dbMerchantQrFiles.get(qrPath);
+        if (!storedQr || !qrPath.startsWith(row.method + "/")) {
+          return json(res, 400, { message: "Merchant QR image not found or invalid" });
+        }
+      }
+      row.is_enabled = body.p_is_enabled !== undefined ? Boolean(body.p_is_enabled) : true;
+      row.recipient_name = String(body.p_recipient_name || "").trim().slice(0, 120);
+      row.account_identifier = acct;
+      row.instructions = String(body.p_instructions || "").trim().slice(0, 600);
+      row.qr_image_path = qrPath;
+      row.updated_by = usr.id;
+      row.updated_at = new Date().toISOString();
+      return json(res, 200, row);
     }
     if (table === "rpc/get_booked_slots") {
       const slots = dbBookings.filter(b => b.preferred_date === body.p_date && b.status !== "Cancelled").map(b => ({ preferred_slot: b.preferred_slot }));
