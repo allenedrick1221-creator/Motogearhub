@@ -7,3 +7,5 @@ js/env.js
 
 .vercel
 .env*
+
+dist/

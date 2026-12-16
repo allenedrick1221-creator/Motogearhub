@@ -8,7 +8,7 @@ const path = require("path");
 const crypto = require("crypto");
 
 const root = __dirname;
-const PORT = 3002;
+const PORT = Number(process.argv[2]) || 3002;
 const HOST = "0.0.0.0";
 const mime = {
   ".html": "text/html",
@@ -100,6 +100,11 @@ let dbBookings = [];
 let dbAddresses = [];
 let dbWishlist = [];
 let dbExpenses = [];
+const v30Costs = new Map();
+const v30CostSnapshots = new Map();
+const v30Suppliers = [];
+const v30PurchaseOrders = [];
+let v30Sequence=1;
 let dbProofLogs = [];
 const dbProofFiles = new Map();
 const dbMerchantQrFiles = new Map();
@@ -193,7 +198,7 @@ http.createServer(async (req, res) => {
 
   if (urlPath === "/js/env.js") {
     res.writeHead(200, { "Content-Type": "application/javascript", "Cache-Control": "no-store" });
-    return res.end(`window.__MGH_ENV__ = { SUPABASE_URL: "http://${hostHeader}", SUPABASE_ANON_KEY: "beta-isolated-anon-key" };\n`);
+    return res.end(`window.__MGH_ENV__ = { SUPABASE_URL: window.location.origin, SUPABASE_ANON_KEY: "beta-isolated-anon-key" };\n`);
   }
 
   if (urlPath === "/auth/v1/token" && req.method === "POST") {
@@ -333,6 +338,31 @@ http.createServer(async (req, res) => {
       dbVariants.push(...rows.map(v=>({...v,id:nextVariantId++,product_id:product.id})));
       return json(res,200,rows.length);
     }
+    if (table === "rpc/admin_update_catalogue_product") {
+      if (usr?.role!=="admin") return json(res,403,{message:"Administrator access required"});
+      const product=dbProducts.find(p=>p.id===body.p_product_id);
+      if(!product)return json(res,404,{message:"Product unavailable"});
+      const existing=dbVariants.filter(v=>v.product_id===product.id);
+      const actual=Object.fromEntries(existing.map(v=>[v.id,v.stock]));
+      if(body.p_expected.stock!==product.stock||JSON.stringify(body.p_expected.variants)!==JSON.stringify(actual)) {
+        return json(res,409,{message:"Inventory changed while this product was open"});
+      }
+      const variants=body.p_variants;
+      if(variants.some(v=>v.id&&!existing.some(row=>row.id===v.id))||
+        variants.some(v=>dbVariants.some(row=>row.sku===v.sku&&row.id!==v.id))||
+        new Set(variants.map(v=>v.sku.toLowerCase())).size!==variants.length) {
+        return json(res,400,{message:"Variant IDs or SKUs are invalid"});
+      }
+      for(const row of existing)if(!variants.some(v=>v.id===row.id))row.is_active=false;
+      for(const row of variants){
+        const old=existing.find(v=>v.id===row.id);
+        if(old)Object.assign(old,row);
+        else dbVariants.push({...row,id:nextVariantId++,product_id:product.id});
+      }
+      Object.assign(product,body.p_product,{id:product.id});
+      if(existing.length||variants.length)product.stock=dbVariants.filter(v=>v.product_id===product.id&&v.is_active).reduce((sum,v)=>sum+v.stock,0);
+      return json(res,200,{});
+    }
     if (table === "product_variants") {
       if (req.method === "GET") return json(res, 200, dbVariants);
       if (req.method === "DELETE") {
@@ -388,6 +418,62 @@ http.createServer(async (req, res) => {
         if (bk) Object.assign(bk, body);
         return json(res, 200, single ? bk : [bk]);
       }
+    }
+    if (["verified_product_costs","order_item_cost_snapshots","operating_expenses","suppliers","purchase_orders","rpc/receive_purchase_order"].includes(table)) {
+      if (usr?.role !== "admin") return json(res,403,{message:"Administrator access required"});
+      if (table === "verified_product_costs") {
+        if (req.method === "GET") return json(res,200,[...v30Costs].map(([product_id,unit_cost])=>({product_id,unit_cost})));
+        const id = Number(body.product_id || u.searchParams.get("product_id")?.replace("eq.",""));
+        const cost = Number(body.unit_cost);
+        if (!dbProducts.some(p=>p.id===id)||!Number.isFinite(cost)||cost<0) return json(res,400,{message:"Invalid verified cost"});
+        v30Costs.set(id,cost);
+        return json(res,201,{});
+      }
+      if (table === "order_item_cost_snapshots") {
+        if (req.method !== "GET") return json(res,405,{message:"Snapshots are read-only"});
+        return json(res,200,[...v30CostSnapshots].map(([order_item_id,unit_cost])=>({order_item_id,unit_cost})));
+      }
+      if (table === "operating_expenses") {
+        if (req.method === "GET") return json(res,200,dbExpenses);
+        if (!body.category?.trim()||!body.description?.trim()||Number(body.amount)<=0) return json(res,400,{message:"Enter a valid expense"});
+        dbExpenses.unshift({id:v30Sequence++,...body});
+        return json(res,201,{});
+      }
+      if (table === "suppliers") {
+        if (req.method === "GET") return json(res,200,v30Suppliers);
+        if (!body.name?.trim()) return json(res,400,{message:"Supplier name required"});
+        const supplier=v30Suppliers.find(row=>row.id===Number(u.searchParams.get("id")?.replace("eq.","")));
+        if (req.method==="PATCH"&&supplier) Object.assign(supplier,body);
+        if (req.method==="POST") v30Suppliers.push({...body,id:v30Sequence++});
+        return json(res,201,{});
+      }
+      if (table === "purchase_orders") {
+        if (req.method==="GET") return json(res,200,v30PurchaseOrders);
+        const supplier_id=Number(body.supplier_id),product_id=Number(body.product_id),variant_id=Number(body.variant_id)||null;
+        const quantity=Number(body.quantity);
+        const product=dbProducts.find(row=>row.id===product_id);
+        const variants=dbVariants.filter(row=>row.product_id===product_id);
+        const variantMatches=variant_id?variants.some(row=>row.id===variant_id&&row.is_active):!variants.length&&!product?.colors?.length;
+        if (!product||!variantMatches||!Number.isInteger(quantity)||quantity<1||!v30Suppliers.some(row=>row.id===supplier_id)) {
+          return json(res,400,{message:"Enter a supplier, product, and positive quantity"});
+        }
+        v30PurchaseOrders.unshift({id:v30Sequence++,supplier_id,product_id,variant_id,quantity,created_at:new Date().toISOString(),received_at:null});
+        return json(res,201,{});
+      }
+      const order=v30PurchaseOrders.find(row=>row.id===Number(body.p_order_id));
+      if (!order) return json(res,404,{message:"Purchase order unavailable"});
+      if (order.received_at) return json(res,200,false);
+      const product=dbProducts.find(row=>row.id===order.product_id);
+      const variant=dbVariants.find(row=>row.id===order.variant_id);
+      if (!product||(order.variant_id&&!variant?.is_active))return json(res,400,{message:"Product selection is unavailable"});
+      if (variant) {
+        variant.stock+=order.quantity;
+        product.stock=dbVariants.filter(row=>row.product_id===product.id&&row.is_active).reduce((sum,row)=>sum+row.stock,0);
+      } else product.stock+=order.quantity;
+      order.received_at=new Date().toISOString();
+      dbMovements.unshift({id:v30Sequence++,product_id:product.id,product_name:product.name,variant_id:variant?.id||null,
+        variant_label:variant?.variant_label||"",qty:order.quantity,type:"Stock In",reference:"PO-"+order.id,created_at:order.received_at});
+      return json(res,200,true);
     }
     if (table === "expenses") {
       if (req.method === "GET") return json(res, 200, dbExpenses);
@@ -628,6 +714,9 @@ http.createServer(async (req, res) => {
       const ord = { id: nextOrderId++, order_code: code, user_id: usr.id, customer_name: body.p_customer_name, customer_email: body.p_customer_email, customer_phone: body.p_customer_phone, delivery_address: body.p_delivery_address, payment_method: payMethod, payment_status: payStatus, payment_reference: isCod ? "" : payRef, payment_proof_path: isCod ? "" : payProof, payment_rejection_reason: "", payment_reviewed_by: null, payment_reviewer_name: "", payment_reviewed_at: null, payment_verified_at: null, status: "Pending", subtotal: Math.max(0, subtotal - discount), discount, delivery_fee: delivery, total, idempotency_key: body.p_idempotency_key, created_at: new Date().toISOString() };
       dbOrders.unshift(ord);
       dbOrderItems.push(...newItems);
+      for (const item of newItems) {
+        if(v30Costs.has(item.product_id))v30CostSnapshots.set(item.id,v30Costs.get(item.product_id));
+      }
       for (const it of newItems) dbMovements.push({id:it.id,product_id:it.product_id,variant_id:it.variant_id,qty:it.qty,type:"Stock Out",reference:code,created_at:ord.created_at});
       if (!isCod) {
         dbProofLogs.unshift({ id: Date.now(), order_id: ord.id, order_code: ord.order_code, action: "Submitted", payment_method: payMethod, payment_reference: payRef, payment_proof_path: payProof, reason: "", actor_id: usr.id, actor_name: usr.full_name, created_at: new Date().toISOString() });

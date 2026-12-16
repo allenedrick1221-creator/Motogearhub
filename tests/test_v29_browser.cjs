@@ -2,7 +2,7 @@
 const {chromium}=require('playwright');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
-const base='http://127.0.0.1:3002';
+const base=process.env.MGH_TEST_URL||'http://127.0.0.1:3002';
 const width=Number(process.argv[2]||1366),mobile=width<700;
 const shots=process.env.MGH_SHOTS;
 const errors=[],layout=[];
