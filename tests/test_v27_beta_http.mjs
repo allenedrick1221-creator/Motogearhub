@@ -136,12 +136,14 @@ assert.equal((await patchOrder(staff.token, gcId, { payment_status: "Refund Pend
 assert.equal((await patchOrder(staff.token, gcId, { payment_status: "Paid" })).status, 400, "Refund Pending -> Paid must fail");
 assert.equal((await patchOrder(staff.token, gcId, { payment_status: "Refunded" })).status, 200);
 assert.equal((await patchOrder(admin.token, gcId, { payment_status: "Pending" })).status, 400, "Refunded must be terminal");
+assert.equal((await patchOrder(staff.token, gcId, { status: "Shipped" })).status, 400, "Refunded prepaid order cannot proceed to Shipped");
 
-// COD Unpaid -> Paid -> Refund Pending -> Refunded (direct Paid -> Refunded blocked)
+// COD Unpaid -> Paid -> Refund Pending -> Refunded (direct Paid -> Refunded blocked; Refunded cannot proceed to Delivered)
 assert.equal((await patchOrder(staff.token, codId, { payment_status: "Paid" })).status, 200);
 assert.equal((await patchOrder(staff.token, codId, { payment_status: "Refunded" })).status, 400);
 assert.equal((await patchOrder(staff.token, codId, { payment_status: "Refund Pending" })).status, 200);
 assert.equal((await patchOrder(staff.token, codId, { payment_status: "Refunded" })).status, 200);
+assert.equal((await patchOrder(staff.token, codId, { status: "Delivered" })).status, 400, "Refunded COD order cannot proceed to Delivered");
 
 const sigRes = await fetch(`${BASE}/storage/v1/object/sign/merchant-payment-qr/${qrPath}`, {
   method: "POST",

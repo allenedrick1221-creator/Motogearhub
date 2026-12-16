@@ -417,8 +417,13 @@ http.createServer(async (req, res) => {
           }
         }
         const nextPayStatus = body.payment_status || ord.payment_status;
-        if (isPrepaid && body.status && body.status !== ord.status && ["Processing", "Shipped", "Delivered"].includes(body.status) && nextPayStatus !== "Paid") {
-          return json(res, 400, { message: `Prepaid orders must have payment approved (Paid) before moving to ${body.status}` });
+        if (body.status && body.status !== ord.status && ["Processing", "Shipped", "Delivered"].includes(body.status)) {
+          if (isPrepaid && nextPayStatus !== "Paid") {
+            return json(res, 400, { message: `Prepaid orders must have payment approved (Paid) before moving to ${body.status}` });
+          }
+          if (["Refund Pending", "Refunded", "Cancelled"].includes(nextPayStatus)) {
+            return json(res, 400, { message: `Orders with payment status ${nextPayStatus} cannot proceed to ${body.status}` });
+          }
         }
         const prevPay = ord.payment_status;
         Object.assign(ord, body);
