@@ -467,3 +467,29 @@ h1,h2,h3,h4,.brand{font-family:Poppins,Arial,sans-serif;letter-spacing:-.02em}
 .merchant-cfg-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:14px}
 .merchant-pay-form{padding:16px;display:grid;gap:10px}
 @media(max-width:640px){.merchant-pay-grid{grid-template-columns:1fr}}
+
+/* Order review, proof resubmission and color inventory on narrow screens */
+.modal-backdrop{grid-template-columns:minmax(0,1fr)}
+.modal,.modal-body,.modal-body .field,.modal-body .settings-grid>*{min-width:0}
+.modal-body{overflow-wrap:anywhere}
+.modal-body .table{min-width:0;width:100%}
+.modal-body .table td:last-child{white-space:nowrap}
+.modal-body :is(select,input,textarea){max-width:100%}
+.variant-edit-row>div:last-child{flex-wrap:wrap}
+.variant-edit-row [data-var-field="image"]{flex:1 1 180px;min-width:0}
+.variant-editor-list{grid-template-columns:minmax(0,1fr)}
+@media(max-width:640px){
+  .modal-backdrop{padding:10px}
+  .modal{max-height:94dvh}
+  .modal-head,.modal-body,.modal-foot{padding:14px}
+  .modal-head h2{font-size:18px;overflow-wrap:anywhere}
+  .modal-body .table td{padding:10px 4px;font-size:12px}
+  .modal-body .table td:first-child{width:65%}
+  .modal-body .color-img-row{grid-template-columns:40px minmax(0,1fr) auto}
+  .modal-body .variant-editor-list{max-height:none}
+  .modal-body .variant-edit-row .settings-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .modal-body [data-var-field="image"]{flex-basis:100%}
+  .modal-foot{position:sticky;bottom:0;background:#fff;z-index:1}
+  .modal-foot button{min-width:0;flex:1;padding-inline:8px}
+  body:has(#modal) .toast{bottom:auto;top:8px;width:max-content;max-width:90vw;font-size:13px}
+}

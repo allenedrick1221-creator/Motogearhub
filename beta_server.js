@@ -73,6 +73,7 @@ let dbProducts = baseProducts.map(r => ({
 }));
 
 let dbVariants = [];
+let nextVariantId = 1;
 
 const users = {
   "beta.customer@motogearhub.test": { id: "b1111111-1111-1111-1111-111111111111", email: "beta.customer@motogearhub.test", full_name: "Beta Customer", phone: "09171000001", role: "customer", status: "Active", pass: "BetaCust2026!", tok: "beta-tok-cust" },
@@ -135,6 +136,24 @@ function parseUploadedImage(req, buf) {
   }
   const cleanType = String(cType || "").split(";")[0].trim().toLowerCase();
   return { buf, cleanType };
+}
+
+function restockCancelledOrder(ord) {
+  const ref = "RESTOCK-" + ord.order_code;
+  if (dbMovements.some(m=>m.reference===ord.order_code && m.type==="Stock Out") && !dbMovements.some(m => m.reference === ref)) {
+    for (const it of dbOrderItems.filter(x => x.order_id === ord.id)) {
+      if (it.variant_id) {
+        const v = dbVariants.find(x => x.id === it.variant_id);
+        if (v) v.stock += it.qty;
+        const p = dbProducts.find(x => x.id === it.product_id);
+        if (p) p.stock = dbVariants.filter(x => x.product_id === p.id).reduce((s, x) => s + x.stock, 0);
+      } else {
+        const p = dbProducts.find(x => x.id === it.product_id);
+        if (p) p.stock += it.qty;
+      }
+      dbMovements.unshift({ id: Date.now() + Math.random(), product_id: it.product_id, variant_id: it.variant_id, variant_label: it.variant_label, product_name: it.product_name, type: "Stock In", qty: it.qty, reference: ref, created_at: new Date().toISOString() });
+    }
+  }
 }
 
 function readRawBody(req) {
@@ -299,8 +318,29 @@ http.createServer(async (req, res) => {
         return json(res, 200, single ? dbProducts[idx] : [dbProducts[idx]]);
       }
     }
+    if (table === "rpc/admin_initialize_color_variants") {
+      if (usr?.role !== "admin") return json(res,403,{message:"Admin only"});
+      const product = dbProducts.find(p=>p.id===body.p_product_id);
+      if (!product || dbVariants.some(v=>v.product_id===product.id)) return json(res,409,{message:"Reload the product"});
+      const rows = body.p_variants, colors=body.p_product.colors;
+      if (!rows.length || rows.length!==colors.length ||
+          !colors.every(c=>rows.some(v=>v.attributes?.color===c && v.is_active)) ||
+          rows.some(v=>!v.sku || !v.variant_label || !Number.isInteger(v.stock) || v.stock<0 || v.price<0 || dbVariants.some(x=>x.sku===v.sku)) ||
+          new Set(rows.map(v=>v.sku)).size!==rows.length ||
+          rows.reduce((total,v)=>total+v.stock,0)!==product.stock)
+        return json(res,400,{message:"Invalid color counts or SKUs"});
+      Object.assign(product,body.p_product,{id:product.id,stock:product.stock});
+      dbVariants.push(...rows.map(v=>({...v,id:nextVariantId++,product_id:product.id})));
+      return json(res,200,rows.length);
+    }
     if (table === "product_variants") {
       if (req.method === "GET") return json(res, 200, dbVariants);
+      if (req.method === "DELETE") {
+        if (!usr || usr.role !== "admin") return json(res, 403, { message: "Admin only" });
+        const idIn = u.searchParams.get("id")?.match(/\(([^)]+)\)/)?.[1]?.split(",").map(Number) || [];
+        dbVariants = dbVariants.filter(v => !idIn.includes(v.id));
+        return json(res, 200, []);
+      }
       if (req.method === "PATCH" || req.method === "POST") {
         if (!usr || usr.role !== "admin") return json(res, 403, { message: "Admin only" });
         const idEq = Number(u.searchParams.get("id")?.replace("eq.", ""));
@@ -309,7 +349,7 @@ http.createServer(async (req, res) => {
           if (idx >= 0) dbVariants[idx] = { ...dbVariants[idx], ...body };
           return json(res, 200, dbVariants[idx] || {});
         }
-        const nv = { id: Date.now(), ...body };
+        const nv = { ...body, id: nextVariantId++ };
         dbVariants.push(nv);
         return json(res, 201, nv);
       }
@@ -376,6 +416,11 @@ http.createServer(async (req, res) => {
         const idEq = Number(u.searchParams.get("id")?.replace("eq.", ""));
         const ord = dbOrders.find(o => o.id === idEq);
         if (!ord) return json(res, 404, { message: "Order not found" });
+        if (body.payment_method !== undefined && body.payment_method !== ord.payment_method) return json(res,400,{message:"Payment method cannot be changed after checkout"});
+        if (body.status==="Cancelled" && ord.status!=="Cancelled" && ord.payment_status==="Paid")
+          return json(res,400,{message:"Cancelling a paid order requires the authorized refund workflow with a reason"});
+        if ((body.status||ord.status)==="Cancelled" && body.payment_status==="Paid" && ord.payment_status!=="Paid")
+          return json(res,400,{message:"Cannot collect payment on a cancelled order"});
         const wasCancelled = ord.status === "Cancelled";
         if (wasCancelled && body.status && body.status !== "Cancelled") return json(res, 400, { message: "Cancelled orders cannot be reopened; please create a new order" });
         if (!wasCancelled && body.status === "Cancelled" && (ord.status === "Shipped" || ord.status === "Delivered")) {
@@ -389,6 +434,9 @@ http.createServer(async (req, res) => {
         }
         if (isPrepaid && body.payment_status && body.payment_status !== ord.payment_status && ["Paid", "Rejected"].includes(body.payment_status)) {
           return json(res, 400, { message: "Prepaid payments must be approved or rejected through payment verification" });
+        }
+        if (body.payment_status && body.payment_status !== ord.payment_status && ["Refund Pending", "Refunded"].includes(body.payment_status)) {
+          return json(res, 400, { message: "Refunds must be processed through the authorized refund workflow with a reason" });
         }
         if (body.payment_status && body.payment_status !== ord.payment_status) {
           if (["Refunded", "Cancelled"].includes(ord.payment_status)) {
@@ -434,21 +482,7 @@ http.createServer(async (req, res) => {
         if (!wasCancelled && body.status === "Cancelled") {
           if (prevPay === "Paid" && ord.payment_status === "Paid") ord.payment_status = "Refund Pending";
           else if ((prevPay === "Pending" || prevPay === "Unpaid") && ord.payment_status === prevPay) ord.payment_status = "Cancelled";
-          const ref = "RESTOCK-" + ord.order_code;
-          if (!dbMovements.some(m => m.reference === ref)) {
-            for (const it of dbOrderItems.filter(x => x.order_id === ord.id)) {
-              if (it.variant_id) {
-                const v = dbVariants.find(x => x.id === it.variant_id);
-                if (v) v.stock += it.qty;
-                const p = dbProducts.find(x => x.id === it.product_id);
-                if (p) p.stock = dbVariants.filter(x => x.product_id === p.id).reduce((s, x) => s + x.stock, 0);
-              } else {
-                const p = dbProducts.find(x => x.id === it.product_id);
-                if (p) p.stock += it.qty;
-              }
-              dbMovements.unshift({ id: Date.now() + Math.random(), product_id: it.product_id, variant_id: it.variant_id, variant_label: it.variant_label, product_name: it.product_name, type: "Stock In", qty: it.qty, reference: ref, created_at: new Date().toISOString() });
-            }
-          }
+          restockCancelledOrder(ord);
         }
         const fullOrd = { ...ord, order_items: dbOrderItems.filter(oi => oi.order_id === ord.id) };
         return json(res, 200, single ? fullOrd : [fullOrd]);
@@ -594,6 +628,7 @@ http.createServer(async (req, res) => {
       const ord = { id: nextOrderId++, order_code: code, user_id: usr.id, customer_name: body.p_customer_name, customer_email: body.p_customer_email, customer_phone: body.p_customer_phone, delivery_address: body.p_delivery_address, payment_method: payMethod, payment_status: payStatus, payment_reference: isCod ? "" : payRef, payment_proof_path: isCod ? "" : payProof, payment_rejection_reason: "", payment_reviewed_by: null, payment_reviewer_name: "", payment_reviewed_at: null, payment_verified_at: null, status: "Pending", subtotal: Math.max(0, subtotal - discount), discount, delivery_fee: delivery, total, idempotency_key: body.p_idempotency_key, created_at: new Date().toISOString() };
       dbOrders.unshift(ord);
       dbOrderItems.push(...newItems);
+      for (const it of newItems) dbMovements.push({id:it.id,product_id:it.product_id,variant_id:it.variant_id,qty:it.qty,type:"Stock Out",reference:code,created_at:ord.created_at});
       if (!isCod) {
         dbProofLogs.unshift({ id: Date.now(), order_id: ord.id, order_code: ord.order_code, action: "Submitted", payment_method: payMethod, payment_reference: payRef, payment_proof_path: payProof, reason: "", actor_id: usr.id, actor_name: usr.full_name, created_at: new Date().toISOString() });
       }
@@ -622,6 +657,29 @@ http.createServer(async (req, res) => {
       const logReason = !ord.payment_proof_path ? `[Legacy Manual Verification] ${reason}` : reason;
       dbProofLogs.unshift({ id: Date.now(), order_id: ord.id, order_code: ord.order_code, action: decision, payment_method: ord.payment_method, payment_reference: ord.payment_reference, payment_proof_path: ord.payment_proof_path, reason: logReason, actor_id: usr.id, actor_name: usr.full_name, created_at: nowIso });
       return json(res, 200, { ok: true, order_id: ord.id, payment_status: ord.payment_status });
+    }
+    if (table === "rpc/staff_process_refund") {
+      if (!usr || (usr.role !== "admin" && usr.role !== "staff")) return json(res, 403, { message: "Only authorized staff or admin can process refunds" });
+      const target = body.p_target_status;
+      const reason = String(body.p_reason || "").trim();
+      if(reason.length>300) return json(res,400,{message:"Refund reason cannot exceed 300 characters"});
+      if (target !== "Refund Pending" && target !== "Refunded") return json(res, 400, { message: `Invalid refund target status: ${target}` });
+      if (!reason) return json(res, 400, { message: "Refund reason or reference is required" });
+      const ord = dbOrders.find(o => o.id === Number(body.p_order_id));
+      if (!ord) return json(res, 404, { message: "Order not found" });
+      if (target === "Refund Pending" && ord.payment_status !== "Paid") return json(res, 400, { message: `Only Paid orders can enter Refund Pending (current: ${ord.payment_status})` });
+      if (target === "Refunded" && ord.payment_status !== "Refund Pending") return json(res, 400, { message: `Refunded status requires Refund Pending first (Paid -> Refund Pending -> Refunded, current: ${ord.payment_status})` });
+      const nowIso = new Date().toISOString();
+      if (body.p_expected_status && body.p_expected_status!==ord.status) return json(res,409,{message:"Order status changed"});
+      if (body.p_cancel_order && ["Shipped","Delivered"].includes(ord.status)) return json(res,400,{message:"Cannot cancel a shipped or delivered order"});
+      if (body.p_cancel_order && ord.status!=="Cancelled"){ord.status="Cancelled";restockCancelledOrder(ord)}
+      if (body.p_notes!=null) ord.notes=body.p_notes;
+      ord.payment_status = target;
+      ord.payment_reviewed_by = usr.id;
+      ord.payment_reviewer_name = usr.full_name;
+      ord.payment_reviewed_at = nowIso;
+      dbProofLogs.unshift({ id: Date.now(), order_id: ord.id, order_code: ord.order_code, action: target, payment_method: ord.payment_method, payment_reference: ord.payment_reference, payment_proof_path: ord.payment_proof_path, reason, actor_id: usr.id, actor_name: usr.full_name, created_at: nowIso });
+      return json(res, 200, { ok: true, order_id: ord.id, payment_status: target });
     }
     if (table === "__beta_seed_legacy" && req.method === "POST") {
       if (!usr || (usr.role !== "admin" && usr.role !== "staff")) return json(res, 403, { message: "Admin or staff required" });

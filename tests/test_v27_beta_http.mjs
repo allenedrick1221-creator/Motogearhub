@@ -132,17 +132,21 @@ assert.equal((await patchOrder(staff.token, gcId, { payment_status: "Refund Pend
 assert.equal((await patchOrder(staff.token, gcId, { payment_status: "Refunded" })).status, 400);
 assert.equal((await rpc(staff.token, "staff_review_payment", { p_order_id: gcId, p_decision: "Approved", p_reason: "" })).status, 200);
 assert.equal((await patchOrder(staff.token, gcId, { payment_status: "Refunded" })).status, 400, "Paid -> Refunded direct skip must fail");
-assert.equal((await patchOrder(staff.token, gcId, { payment_status: "Refund Pending" })).status, 200);
+assert.equal((await patchOrder(staff.token, gcId, { payment_status: "Refund Pending" })).status, 400, "Direct PATCH without refund workflow must fail");
+assert.equal((await rpc(cust.token, "staff_process_refund", { p_order_id: gcId, p_target_status: "Refund Pending", p_reason: "Hack" })).status, 403);
+assert.equal((await rpc(staff.token, "staff_process_refund", { p_order_id: gcId, p_target_status: "Refund Pending", p_reason: "" })).status, 400);
+assert.equal((await rpc(staff.token, "staff_process_refund", { p_order_id: gcId, p_target_status: "Refunded", p_reason: "Skip" })).status, 400);
+assert.equal((await rpc(staff.token, "staff_process_refund", { p_order_id: gcId, p_target_status: "Refund Pending", p_reason: "Customer requested refund" })).status, 200);
 assert.equal((await patchOrder(staff.token, gcId, { payment_status: "Paid" })).status, 400, "Refund Pending -> Paid must fail");
-assert.equal((await patchOrder(staff.token, gcId, { payment_status: "Refunded" })).status, 200);
+assert.equal((await rpc(staff.token, "staff_process_refund", { p_order_id: gcId, p_target_status: "Refunded", p_reason: "GCash refund sent" })).status, 200);
 assert.equal((await patchOrder(admin.token, gcId, { payment_status: "Pending" })).status, 400, "Refunded must be terminal");
 assert.equal((await patchOrder(staff.token, gcId, { status: "Shipped" })).status, 400, "Refunded prepaid order cannot proceed to Shipped");
 
 // COD Unpaid -> Paid -> Refund Pending -> Refunded (direct Paid -> Refunded blocked; Refunded cannot proceed to Delivered)
 assert.equal((await patchOrder(staff.token, codId, { payment_status: "Paid" })).status, 200);
-assert.equal((await patchOrder(staff.token, codId, { payment_status: "Refunded" })).status, 400);
-assert.equal((await patchOrder(staff.token, codId, { payment_status: "Refund Pending" })).status, 200);
-assert.equal((await patchOrder(staff.token, codId, { payment_status: "Refunded" })).status, 200);
+assert.equal((await rpc(staff.token, "staff_process_refund", { p_order_id: codId, p_target_status: "Refunded", p_reason: "Skip" })).status, 400);
+assert.equal((await rpc(staff.token, "staff_process_refund", { p_order_id: codId, p_target_status: "Refund Pending", p_reason: "COD return" })).status, 200);
+assert.equal((await rpc(staff.token, "staff_process_refund", { p_order_id: codId, p_target_status: "Refunded", p_reason: "Cash refunded" })).status, 200);
 assert.equal((await patchOrder(staff.token, codId, { status: "Delivered" })).status, 400, "Refunded COD order cannot proceed to Delivered");
 
 const sigRes = await fetch(`${BASE}/storage/v1/object/sign/merchant-payment-qr/${qrPath}`, {
@@ -153,3 +157,37 @@ const sigRes = await fetch(`${BASE}/storage/v1/object/sign/merchant-payment-qr/$
 const sigJson = await sigRes.json();
 assert.equal((await fetch(`${BASE}/storage/v1${sigJson.signedURL}`)).status, 200);
 console.log("PASS (4. Strict Paid -> Refund Pending -> Refunded enforced for Prepaid & COD; signed QR 200)");
+
+// V26 proof regression using fresh isolated orders, including replay after checkout.
+for(const wallet of ["GCash","PayPal","MariBank"]){
+  const ref = "V29-" + wallet + "-" + Date.now();
+  const proof = cust.userId + "/" + ref + ".png";
+  const body = {p_customer_name:"Beta Customer",p_customer_email:"beta.customer@motogearhub.test",
+    p_customer_phone:"09170000000",p_delivery_address:"Test Store",p_payment_method:wallet+" (Demo)",
+    p_items:[{product_id:1,qty:1}],p_idempotency_key:ref,p_payment_reference:ref};
+  const submit = data=>rpc(cust.token,"place_order_secure",data);
+  assert.equal((await submit(body)).status,400);
+  assert.equal((await uploadBucket(cust.token,"payment-proofs",proof,TINY_PNG,"image/png")).status,200);
+  body.p_payment_proof_path=proof;
+  const stock=async()=>(await (await fetch(BASE+"/rest/v1/products")).json()).find(p=>p.id===1).stock;
+  const before=await stock();
+  const order = await submit(body);
+  assert.equal(order.status,200);
+  const id = order.data[0].order_id;
+  assert.equal((await submit(body)).data[0].order_id,id);
+  assert.equal(await stock(),before-1);
+  const secondProof=proof.replace(".png","-second.png");
+  assert.equal((await uploadBucket(cust.token,"payment-proofs",secondProof,TINY_PNG,"image/png")).status,200);
+  const duplicate=await submit({...body,p_idempotency_key:ref+"2",p_payment_proof_path:secondProof});
+  assert.equal(duplicate.status,409);
+  assert.match(duplicate.data.message,/duplicate transaction reference/i);
+  const review=(p_decision,p_reason)=>rpc(staff.token,"staff_review_payment",{p_order_id:id,p_decision,p_reason});
+  assert.equal((await review("Rejected","")).status,400);
+  assert.equal((await review("Rejected","Please resubmit")).status,200);
+  assert.equal((await rpc(cust.token,"resubmit_payment_proof",{p_order_id:id,p_payment_reference:ref+"B",p_payment_proof_path:secondProof})).status,200);
+  assert.equal((await review("Approved","")).status,200);
+  assert.equal((await patchOrder(staff.token,id,{status:"Cancelled"})).status,400);
+  assert.equal((await rpc(staff.token,"staff_process_refund",{p_order_id:id,p_target_status:"Refund Pending",p_reason:"Return",p_cancel_order:true})).status,200);
+  assert.equal(await stock(),before);
+  console.log("PASS "+wallet+" proof, duplicate reference, checkout replay, review, resubmission and cancellation");
+}
