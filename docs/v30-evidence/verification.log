@@ -1,0 +1,123 @@
+MotoGearHub V30 verified release cbd0bf13bd94c314dddf6f8723fd2d52e44dd70a
+
+v27-beta-http
+PASS (1. Anon blocked 401; default merchant payment rows have zero invented credentials and demo-safe text)
+PASS (2. Customer and Staff blocked 403 from merchant QR upload and channel settings)
+PASS (3. Disabled PayPal & unsupported Card blocked 400 without stock leak; COD preserved)
+PASS (4. Strict Paid -> Refund Pending -> Refunded enforced for Prepaid & COD; signed QR 200)
+PASS GCash proof, duplicate reference, checkout replay, review, resubmission and cancellation
+PASS PayPal proof, duplicate reference, checkout replay, review, resubmission and cancellation
+PASS MariBank proof, duplicate reference, checkout replay, review, resubmission and cancellation
+
+v27-db
+PASS (1. Empty default credentials & non-misleading demo instructions verified)
+PASS (2a. Staff direct INSERT blocked by guard/RLS): Only administrators can modify merchant payment details
+PASS (2b. Customer RPC upsert blocked): Only administrators can manage merchant payment settings
+PASS (2c. Staff RPC upsert blocked): Only administrators can manage merchant payment settings
+PASS (2d. Staff upload to merchant-payment-qr blocked): new row violates row-level security policy for table "objects"
+PASS (2e. Anon SELECT merchant_payment_settings blocked): permission denied for table merchant_payment_settings
+PASS (2. Admin-only merchant payment settings & QR ACLs enforced)
+PASS (3a. Admin invalid PayPal email rejected): PayPal recipient account must be a valid email address
+PASS (3b. Admin missing QR storage file rejected): Merchant QR image not found or invalid (JPG/PNG/WEBP, max 5 MB)
+PASS (3c. Direct RPC bypass with DISABLED PayPal rejected): PayPal payment method is currently disabled
+PASS (3d. Direct RPC bypass with UNSUPPORTED Credit Card rejected): Unsupported or invalid payment method: Credit Card
+PASS (3e. Disabled/unsupported payment bypasses blocked; COD preserved; re-enabled PayPal succeeded)
+PASS (4a. Prepaid Pending -> Refunded blocked): Refunded status requires Refund Pending first (Paid -> Refund Pending -> Refunded, current: Pending)
+PASS (4b. Prepaid Pending -> Refund Pending blocked): Only Paid orders can enter Refund Pending (current: Pending)
+PASS (4c. COD Unpaid -> Refunded blocked): Refunded status requires Refund Pending first (Paid -> Refund Pending -> Refunded, current: Unpaid)
+PASS (4d. Strict state machine: Paid -> Refunded direct skip blocked): Refunded status requires Refund Pending first (Paid -> Refund Pending -> Refunded, current: Paid)
+PASS (4e. Paid -> Unpaid/Cancelled revert blocked): Paid orders can only transition to Refund Pending (current: Paid -> Cancelled)
+PASS (4f. Terminal Refunded -> Paid blocked): Prepaid payments must be approved or rejected through payment verification
+PASS (4g. Strict Paid -> Refund Pending -> Refunded & COD lifecycle guards passed)
+PASS (5a. Authenticated user blocked from private_backups): permission denied for schema private_backups
+PASS (5b. V27 rollback backups [settings+QR+RLS], non-destructive storage, post-rollback checkout, and re-apply passed)
+
+v29-db
+PASS (1. Customer blocked from staff_process_refund): Only authorized staff or admin can process refunds
+PASS (2. Empty refund reason blocked): Refund reason or reference is required
+PASS (3. Direct UPDATE to Refund Pending outside RPC blocked): Refunds must be processed through the authorized refund workflow with a reason
+PASS (4. Direct Paid -> Refunded skip blocked): Refunded status requires Refund Pending first (Paid -> Refund Pending -> Refunded, current: Paid)
+PASS (5. Refunded prepaid order blocked from Shipped): Orders with payment status Refunded cannot proceed to Shipped
+PASS (6. Refunded COD order blocked from Delivered): Orders with payment status Refunded cannot proceed to Delivered
+PASS (7. Refund audit logs recorded cleanly for Refund Pending & Refunded)
+PASS (8. V29 rollback and re-apply passed cleanly)
+PASS (9. Paid cancellation without reason blocked): Cancelling a paid order requires the authorized refund workflow with a reason
+PASS (10. Whitespace-only reason blocked): Refund reason or reference is required
+PASS (11. Stale status blocked): Order status changed. Reopen the order to review it.
+PASS (12. Cannot cancel a shipped order): Shipped or Delivered orders cannot be cancelled directly
+PASS (13. Repeated cancellation blocked): Order status changed. Reopen the order to review it.
+PASS (14. Paid cancellation and refund audited with one restock)
+PASS (15. Fulfillment blocked 901 Processing): Orders with payment status Refunded cannot proceed to Processing
+PASS (15. Fulfillment blocked 901 Shipped): Orders with payment status Refunded cannot proceed to Shipped
+PASS (15. Fulfillment blocked 901 Delivered): Orders with payment status Refunded cannot proceed to Delivered
+PASS (15. Fulfillment blocked 902 Processing): Orders with payment status Refunded cannot proceed to Processing
+PASS (15. Fulfillment blocked 902 Shipped): Orders with payment status Refunded cannot proceed to Shipped
+PASS (15. Fulfillment blocked 902 Delivered): Orders with payment status Refunded cannot proceed to Delivered
+PASS (15. Fulfillment blocked 904 Processing): Orders with payment status Refund Pending cannot proceed to Processing
+PASS (15. Fulfillment blocked 904 Shipped): Orders with payment status Refund Pending cannot proceed to Shipped
+PASS (15. Fulfillment blocked 904 Delivered): Orders with payment status Refund Pending cannot proceed to Delivered
+PASS (15. Fulfillment blocked 905 Processing): Orders with payment status Cancelled cannot proceed to Processing
+PASS (15. Fulfillment blocked 905 Shipped): Orders with payment status Cancelled cannot proceed to Shipped
+PASS (15. Fulfillment blocked 905 Delivered): Orders with payment status Cancelled cannot proceed to Delivered
+PASS (16. Staff cannot initialize colors): Only administrators can initialize color inventory
+PASS (17. Zero defaults cannot erase shared inventory): Color counts must match the current warehouse stock of 40
+PASS (18. Duplicate variant SKU rejected): duplicate key value violates unique constraint "product_variants_sku_key"
+PASS (19. Stale allocation blocked): Variants already exist. Reload the product.
+PASS (20. Color inventory saved together with original total intact)
+
+v29-browser-1366
+PASS login staff
+PASS login admin
+PASS login customer
+PASS stock, price and color image
+PASS prepaid checkout MGH-7001
+PASS reject, resubmit, approve
+PASS mandatory reason + confirmation, refund audit, shipping guard
+PASS proof filters, legacy manual verification, audited paid cancellation
+PASS 1366
+
+v29-browser-390
+PASS login staff
+PASS login admin
+PASS login customer
+PASS stock, price and color image
+PASS prepaid checkout MGH-7001
+PASS reject, resubmit, approve
+PASS mandatory reason + confirmation, refund audit, shipping guard
+PASS proof filters, legacy manual verification, audited paid cancellation
+PASS 390
+
+v30-sales
+PASS Manila midnight, leap day, every preset and invalid custom dates
+PASS two refunded ₱399 prepaid orders, verified COD, one-time recognition, discounts, variants and rankings
+
+v30-db
+PASS Admin-only financial records, immutable verified snapshot, missing historical cost and expense date validation
+PASS atomic existing variant edits and stale inventory rejection
+PASS color allocation counts, price, SKU uniqueness, variant-only checkout and inactive safeguard
+PASS purchase order receives variant inventory exactly once, stock movement, and Realtime publication
+PASS rollback instructions preserve purchases, inventory and cost snapshots
+
+v30-native-db
+PASS PostgreSQL 17 concurrent duplicate checkout returns the same order and deducts stock once
+PASS PostgreSQL 17 two simultaneous checkouts cannot oversell a last unit
+PASS native checkout permissions and non-destructive serialization rollback
+
+v30-calendar-all-modes
+PASS full month, full year, individual dates and cross-year range
+PASS calendar, revenue graph, chart and report parity, highest/lowest, filters, keyboard, PDF and CSV
+PASS Staff shared revenue restrictions, mobile tap, dismissal, viewport and calendar layout
+
+v30-sync-browser
+PASS Admin purchase receiving, Staff inventory, and Customer stock converge by fallback polling without reload
+PASS COD placement, receipt totals, PDF download, print action, and QR decoding
+PASS future booking, customer booking history, Staff confirmation and Customer status refresh
+
+v30-production-browser
+PASS live storefront, real catalogue visibility, ENG-005 purchasing restriction, eligible product availability and unauthenticated Owner portal gate
+
+Production HTTP verification
+
+PASS JavaScript assets matched the release commit
+
+PASS repository-only file routes returned HTTP 404
