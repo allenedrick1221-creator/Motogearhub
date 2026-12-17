@@ -374,11 +374,16 @@
 
     let unitsSold = 0;
     let verifiedCogsSum = 0;
+    let estimatedCogsSum = 0, estimatedItems = 0, excludedOrders = 0, excludedRevenue = 0;
     let incompleteCostItems = 0;
     let totalOrderItems = 0;
 
     allOrders.forEach(o => {
       const items = Array.isArray(o.order_items) ? o.order_items : [];
+      if (!items.length) {
+        excludedOrders++;
+        excludedRevenue += Number(o.total || 0);
+      }
       const rawItemSum = items.reduce((s, it) => s + Number(it.price || 0) * Number(it.qty || 0), 0);
       const netMerch = o.subtotal != null ? Math.max(0, Number(o.subtotal)) : rawItemSum;
       const discountFactor = rawItemSum > 0 ? Math.min(1, netMerch / rawItemSum) : 1;
@@ -411,7 +416,14 @@
         if (it.cost_price_at_sale !== null && it.cost_price_at_sale !== undefined && it.cost_price_at_sale !== "") {
           verifiedCogsSum += Number(it.cost_price_at_sale) * qty;
         } else {
-          incompleteCostItems += 1;
+          const relation = it.order_item_cost_snapshots;
+          const snap = Array.isArray(relation) ? relation[0] : relation;
+          if (snap?.cost_source === "estimated_base_cost" && snap.unit_cost != null && Number.isFinite(Number(snap.unit_cost))) {
+            estimatedCogsSum += Number(snap.unit_cost) * qty;
+            estimatedItems++;
+          } else {
+            incompleteCostItems++;
+          }
         }
       });
     });
@@ -453,11 +465,12 @@
       return true;
     });
     const totalExpenses = filteredExpenses.reduce((s, ex) => s + Number(ex.amount || 0), 0);
-    const hasVerifiedCosts = totalOrders === 0 ? true : incompleteCostItems === 0;
-    const cogs = totalOrders === 0 ? 0 : (hasVerifiedCosts ? verifiedCogsSum : null);
-    const grossProfit = cogs !== null ? totalRevenue - cogs : null;
+    const profitRevenue = totalRevenue - excludedRevenue;
+    const hasVerifiedCosts = !estimatedItems && !incompleteCostItems && !excludedOrders;
+    const cogs = incompleteCostItems || (totalOrders && totalOrders === excludedOrders) ? null : verifiedCogsSum + estimatedCogsSum;
+    const grossProfit = cogs !== null ? profitRevenue - cogs : null;
     const netProfit = grossProfit !== null ? grossProfit - totalExpenses : null;
-    const profitMargin = netProfit !== null && totalRevenue > 0 ? (netProfit / totalRevenue) * 100 : null;
+    const profitMargin = netProfit !== null && profitRevenue > 0 ? (netProfit / profitRevenue) * 100 : null;
 
     // Yearly & Monthly summaries in Asia/Manila
     const yearMap = new Map();
@@ -661,7 +674,7 @@
       hasVerifiedCosts,
       incompleteCostItems,
       totalOrderItems,
-      verifiedCogsSum,
+      verifiedCogsSum, estimatedCogsSum, estimatedItems, excludedOrders, excludedRevenue, profitRevenue,
       cogs,
       grossProfit,
       netProfit,
